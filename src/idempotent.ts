@@ -1,6 +1,6 @@
 import type { Application, Request, Response } from "express";
-import { fingerprintOf, isAlreadyExists } from "./support";
-import type { Execution, HttpResponse, Idempotency, IdempotentContext, StoredResponse } from "./types";
+import { fingerprintOf } from "./support";
+import type { Execution, HttpResponse, Idempotency, StoredResponse } from "./types";
 
 const HEADER = "idempotency-key";
 const LOCALS = "firestoreIdempotency";
@@ -77,27 +77,24 @@ const settleOnEnd = (response: Response, execution: Execution, idempotency: Idem
 };
 
 /**
- * Wraps an HTTP handler so that a request repeated with the same `Idempotency-Key` header does not
- * apply its effect twice. Without the header, or without a signed in caller (`request.auth.uid`),
- * the handler runs as any other.
+ * Wraps an HTTP handler so that a request repeated with the same `Idempotency-Key` header gets the
+ * stored response. Without the header, or without a signed in caller (`request.auth.uid`), the
+ * handler runs as any other. A request that did not finish runs again, so the handler must be safe
+ * to repeat.
  *
  * @example
  * export const createOrder = on(
- *   idempotent(async (request, { applied, record }) => {
- *     if (!applied) await eventStore.appendToStream(stream, events, { beforeCommit: record });
- *     return Created({ createdId });
+ *   idempotent(async (request) => {
+ *     await placeOrder(request.body); // changes nothing when the order is already placed
+ *     return Created({ createdId: request.body.orderId });
  *   })
  * );
  */
 export const idempotent =
-  <RequestType extends Request>(
-    handle: (request: RequestType, context: IdempotentContext) => HttpResponse | Promise<HttpResponse>
-  ) =>
+  <RequestType extends Request>(handle: (request: RequestType) => HttpResponse | Promise<HttpResponse>) =>
   async (request: RequestType): Promise<HttpResponse> => {
-    const unprotected = () => handle(request, { applied: false, record: () => {} });
-
     const key = request.headers[HEADER];
-    if (typeof key !== "string" || key === "") return unprotected();
+    if (typeof key !== "string" || key === "") return handle(request);
 
     const idempotency = request.app.locals[LOCALS] as Idempotency | undefined;
     if (!idempotency) {
@@ -105,7 +102,7 @@ export const idempotent =
     }
 
     const caller = (request as { auth?: { uid?: string } }).auth?.uid;
-    if (!caller) return unprotected();
+    if (!caller) return handle(request);
 
     const route = (request.route as { path?: string } | undefined)?.path ?? request.path;
     const claim = await idempotency.claim({
@@ -119,14 +116,6 @@ export const idempotent =
     if (claim.status === "in-progress") return inProgress;
     if (claim.status === "reused") return reused;
 
-    const { execution } = claim;
-    settleOnEnd(request.res!, execution, idempotency);
-
-    try {
-      return await handle(request, { applied: execution.applied, record: execution.record });
-    } catch (error) {
-      // Another execution of the key applied the effect while this one was running
-      if (isAlreadyExists(error) && (await idempotency.appliedByAnother(execution))) return inProgress;
-      throw error;
-    }
+    settleOnEnd(request.res!, claim.execution, idempotency);
+    return handle(request);
   };

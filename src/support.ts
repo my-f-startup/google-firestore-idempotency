@@ -1,18 +1,9 @@
 import { createHash } from "node:crypto";
 
-/** The `code` of a Firestore error when `create` finds an existing document. */
-const ALREADY_EXISTS = 6;
-
 /** Responses after which the same request must run again. Server errors are not kept either. */
 const NOT_KEPT = new Set([409, 412, 429]);
 
 export const isKept = (status: number): boolean => status < 500 && !NOT_KEPT.has(status);
-
-export const isAlreadyExists = (error: unknown): boolean =>
-  typeof error === "object" &&
-  error !== null &&
-  ((error as { code?: unknown }).code === ALREADY_EXISTS ||
-    String((error as { message?: unknown }).message).includes("ALREADY_EXISTS"));
 
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
 
