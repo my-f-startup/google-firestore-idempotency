@@ -126,44 +126,46 @@ void describe("google-firestore-idempotency with the in-memory Firestore", () =>
     assert.equal((await documents()).length, 0);
   });
 
-  // Feature: Never apply twice | Scenario: The effect was applied and the response was lost
-  void it("does not apply again when the request failed after the append", async () => {
+  // Feature: Repeat a request safely | Scenario: A request that failed before its response was kept runs again
+  void it("runs the handler again when the request failed after the append", async () => {
+    const body = { operationId: "op-1" };
     app.hooks.afterAppend = () => Promise.reject(new Error("The process stopped"));
-    const failed = await app.post({ key: "k1" });
+    const failed = await app.post({ key: "k1", body });
     app.hooks.afterAppend = undefined;
 
-    const repeated = await app.post({ key: "k1" });
-    const again = await app.post({ key: "k1" });
+    const repeated = await app.post({ key: "k1", body });
+    const again = await app.post({ key: "k1", body });
 
     assert.equal(failed.status, 500);
     assert.equal(repeated.status, 201);
-    assert.deepEqual(JSON.parse(repeated.body), { id: "order-1", applied: true });
     assert.equal(again.body, repeated.body);
+    assert.equal(app.runs(), 2);
     assert.equal(await app.items(), 1);
   });
 
-  // Feature: Never apply twice | Scenario: A request that outlives its lease does not apply twice
-  void it("applies once when a repetition takes over a slow request that then appends", async () => {
+  // Feature: Repeat a request safely | Scenario: A request that outlives its lease runs again
+  void it("lets a repetition take over a slow request, and keeps the response of the repetition", async () => {
+    const body = { operationId: "op-1" };
     const started = gate();
     const finish = gate();
     app.hooks.beforeAppend = () => {
       started.open();
       return finish.opened;
     };
-    const slow = app.post({ key: "k1" });
+    const slow = app.post({ key: "k1", body });
     await started.opened;
 
     clock += LEASE_MS + 1;
     app.hooks.beforeAppend = undefined;
-    const takeover = await app.post({ key: "k1" });
+    const takeover = await app.post({ key: "k1", body });
     finish.open();
     const late = await slow;
 
     assert.equal(takeover.status, 201);
-    assert.equal(late.status, 409);
-    assert.equal(code(late), "IDEMPOTENCY_KEY_IN_PROGRESS");
+    // The expected version of the stream lets only one of the two append
+    assert.equal(late.status, 412);
     assert.equal(await app.items(), 1);
-    assert.equal((await app.post({ key: "k1" })).body, takeover.body);
+    assert.equal((await app.post({ key: "k1", body })).body, takeover.body);
   });
 
   // Feature: Keys expire | Scenario: A key is free again after a day
@@ -176,7 +178,7 @@ void describe("google-firestore-idempotency with the in-memory Firestore", () =>
     clock += DAY_MS + 1;
     const later = await app.post({ key: "k1" });
 
-    assert.deepEqual(JSON.parse(later.body), { id: "order-1", applied: false });
+    assert.equal(later.status, 201);
     assert.equal(await app.items(), 2);
   });
 

@@ -77,11 +77,11 @@ void describe("google-firestore-idempotency with the Firestore emulator", () => 
     assert.equal(await app.items(), 1);
 
     const documents = (await firestore.collection(COLLECTION).get()).docs;
-    assert.equal(documents.length, 2);
+    assert.equal(documents.length, 1);
     for (const document of documents) assert.ok(document.data().expiresAt instanceof Timestamp);
   });
 
-  void it("applies once when many requests with one key arrive together", async () => {
+  void it("runs one of many requests with one key that arrive together", async () => {
     const responses = await Promise.all(Array.from({ length: 5 }, () => app.post({ key: "k1" })));
 
     assert.equal(await app.items(), 1);
@@ -89,35 +89,38 @@ void describe("google-firestore-idempotency with the Firestore emulator", () => 
     assert.ok(responses.some((response) => response.status === 201));
   });
 
-  void it("does not apply again when the request failed after the append", async () => {
+  void it("runs the handler again when the request failed after the append", async () => {
+    const body = { operationId: "op-1" };
     app.hooks.afterAppend = () => Promise.reject(new Error("The process stopped"));
-    await app.post({ key: "k1" });
+    await app.post({ key: "k1", body });
     app.hooks.afterAppend = undefined;
 
-    const repeated = await app.post({ key: "k1" });
+    const repeated = await app.post({ key: "k1", body });
 
-    assert.deepEqual(JSON.parse(repeated.body), { id: "order-1", applied: true });
+    assert.equal(repeated.status, 201);
+    assert.equal(app.runs(), 2);
     assert.equal(await app.items(), 1);
   });
 
-  void it("applies once when a repetition takes over a slow request that then appends", async () => {
+  void it("lets a repetition take over a slow request", async () => {
+    const body = { operationId: "op-1" };
     const started = gate();
     const finish = gate();
     app.hooks.beforeAppend = () => {
       started.open();
       return finish.opened;
     };
-    const slow = app.post({ key: "k1" });
+    const slow = app.post({ key: "k1", body });
     await started.opened;
 
     clock += LEASE_MS + 1;
     app.hooks.beforeAppend = undefined;
-    const takeover = await app.post({ key: "k1" });
+    const takeover = await app.post({ key: "k1", body });
     finish.open();
     const late = await slow;
 
     assert.equal(takeover.status, 201);
-    assert.equal(late.status, 409);
+    assert.equal(late.status, 412);
     assert.equal(await app.items(), 1);
   });
 });

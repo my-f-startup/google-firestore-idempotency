@@ -1,7 +1,7 @@
 {
   "name": "@my-f-startup/google-firestore-idempotency",
-  "version": "0.1.0",
-  "description": "Idempotency-Key for HTTP APIs on Google Firestore: a repeated request is answered with the stored response, and the mark of its effect is written in the transaction of the effect.",
+  "version": "0.2.0",
+  "description": "Idempotency-Key for HTTP APIs on Google Firestore: a repeated request is answered with the stored response.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {

@@ -2,7 +2,7 @@
 
 `Idempotency-Key` for HTTP APIs on Google Firestore.
 
-An application sends a request and the response is lost. It does not know whether it was done. With the same key in the `Idempotency-Key` header, it can send the request again: the effect is applied once, and the repetition gets the stored response. It works with Express handlers written as functions that return the response, such as the handlers of Emmett, and depends on neither.
+An application sends a request and the response is lost. It does not know whether it was done. With the same key in the `Idempotency-Key` header, it can send the request again and get the stored response. It works with Express handlers written as functions that return the response, such as the handlers of Emmett, and depends on neither.
 
 ---
 
@@ -35,14 +35,14 @@ Wrap the handlers that create a record or apply a difference:
 import { idempotent } from "@my-f-startup/google-firestore-idempotency";
 
 export const addItem = on(
-  idempotent(async (request, { applied, record }) => {
-    if (!applied) await eventStore.appendToStream(stream, events, { beforeCommit: record });
-    return Created({ createdId: itemId });
+  idempotent(async (request) => {
+    await addItemToOrder(request.body); // changes nothing when the item is already in the order
+    return Created({ createdId: request.body.itemId });
   })
 );
 ```
 
-`record` writes, in the transaction of the effect, that the request was applied. When `applied` is `true`, the effect is already stored and only the response is missing: do not apply it again. A handler that appends more than once passes `record` to the last append only, the one that completes the effect, and the appends before it must be safe to repeat.
+The library keeps responses, not effects. A request that stops after its effect and before its response is stored runs again, so the handler must be safe to repeat: an operation already applied changes nothing. A difference, such as consuming two units, carries an id of the operation that is stored with the effect.
 
 The caller is `request.auth.uid`, set by your authentication middleware.
 
@@ -59,7 +59,7 @@ The caller is `request.auth.uid`, set by your authentication middleware.
 | Same key, the first request still running | 409 `IDEMPOTENCY_KEY_IN_PROGRESS` |
 | Same key with another body, parameters or query | 422 `IDEMPOTENCY_KEY_REUSED` |
 | A response 409, 412, 429 or 5xx | Not stored: a repetition runs again |
-| The effect was applied and the response was not stored | The handler runs with `applied: true` |
+| The response was not stored | A repetition runs the handler again, after the lease |
 | A key in an application where `useIdempotency` was not called | The request fails, instead of running unprotected |
 
 A key belongs to one caller and one operation (method and route). The two codes are in a Problem Details body (`application/problem+json`) with a `code` member. The statuses 409 and 422 follow the [IETF draft](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/), which is not a standard yet.
@@ -72,7 +72,7 @@ The response is stored before it is sent. If storing it fails, it is sent anyway
 
 ## A request that does not finish
 
-A key held by a running request is refused for `leaseMs` (60 seconds by default). After that, a repetition runs the handler again. The effect is still applied once: the mark of `record` is created with `create`, so the transaction of the slower execution fails, and it is answered 409.
+A key held by a running request is refused for `leaseMs` (60 seconds by default). After that, a repetition runs the handler again, even if the first execution is still running. Whatever stores the effect has to accept only one of the two, as an event store does with the expected version of a stream.
 
 ---
 
@@ -82,7 +82,7 @@ A key held by a running request is refused for `leaseMs` (60 seconds by default)
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
-| `firestore` | `Firestore` | required | The Firestore instance, the same one that runs the transactions of the effects |
+| `firestore` | `Firestore` | required | The Firestore instance |
 | `collection` | `string` | required | Collection that holds the keys |
 | `leaseMs` | `number` | `60000` | How long an unfinished request keeps its key |
 | `expiryMs` | `number` | `86400000` (24 hours) | How long a key and its response are kept, through `expiresAt` |
@@ -95,7 +95,7 @@ Makes the `idempotent` handlers of the Express application use it.
 
 ### `idempotent(handler)`
 
-`handler(request, { applied, record })` returns the response as a function of the Express response. `idempotent` returns a function of the request, to be passed to `on` of Emmett or to your own route.
+`handler(request)` returns the response as a function of the Express response. `idempotent` returns a function of the request, to be passed to `on` of Emmett or to your own route.
 
 ---
 
@@ -103,16 +103,12 @@ Makes the `idempotent` handlers of the Express application use it.
 
 ```text
 <collection>/<hash of caller, operation and key>
-  state: "processing" | "released" | "done"
+  state: "processing" | "done"
   fingerprint: string (hash of the parameters, the query and the body)
   owner: string
   startedAt: number (milliseconds)
   expiresAt: timestamp
   response: { status, headers, body }  (when done)
-
-<collection>/<same hash>-applied
-  owner: string
-  expiresAt: timestamp
 ```
 
 Create a Firestore TTL policy on the `expiresAt` field of the collection. The date is also checked when a key arrives, because the policy removes documents some time after they expire. The stored body is the response of your API: if it carries personal data, it is kept until the key expires.

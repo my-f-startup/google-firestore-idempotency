@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fingerprintOf, isAlreadyExists, isKept, recordId } from "../src/support";
+import { fingerprintOf, isKept, recordId } from "../src/support";
 
 void describe("isKept", () => {
   void it("keeps successes and the errors a repetition would not change", () => {
@@ -51,14 +51,5 @@ void describe("recordId", () => {
 
   void it("is a valid document id for any key", () => {
     assert.match(recordId("user-1", "POST /orders/:id", "a/b/../c".repeat(200)), /^[0-9a-f]{64}$/);
-  });
-});
-
-void describe("isAlreadyExists", () => {
-  void it("recognizes the Firestore error", () => {
-    assert.equal(isAlreadyExists({ code: 6 }), true);
-    assert.equal(isAlreadyExists(new Error("6 ALREADY_EXISTS: Document already exists")), true);
-    assert.equal(isAlreadyExists(new Error("other")), false);
-    assert.equal(isAlreadyExists(undefined), false);
   });
 });
